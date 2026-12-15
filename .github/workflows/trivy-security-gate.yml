@@ -1,0 +1,45 @@
+name: Trivy SCA Security Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  trivy-cwe-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy v0.77.0
+        run: |
+          curl -fsSL https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
+            | tar -xz -C /usr/local/bin trivy
+          trivy --version
+
+      - name: Scan dependencies and apply CWE / CRITICAL Security Gate
+        run: |
+          trivy fs --scanners vuln --format json --output trivy.json .
+          jq '[.Results[]? | .Target as $t | (.Vulnerabilities // [])[] |
+            select(.Severity == "CRITICAL" or ((.CweIDs // []) | length > 0)) |
+            {target:$t, pkg:.PkgName, version:.InstalledVersion, id:.VulnerabilityID, severity:.Severity, cwes:(.CweIDs // [])}]' \
+            trivy.json > gate.json
+          cat gate.json
+          count=$(jq 'length' gate.json)
+          echo "Security Gate hits (CRITICAL or CWE): $count"
+          if [ "$count" -gt 0 ]; then
+            echo "::error::Security Gate blocked build: $count findings with CRITICAL severity or CWE"
+            exit 1
+          fi
+
+      - name: Upload Trivy & Gate reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-gate-reports
+          path: |
+            trivy.json
+            gate.json
